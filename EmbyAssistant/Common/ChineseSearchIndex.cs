@@ -853,28 +853,44 @@ namespace EmbyAssistant.Common
             }
 
             // 5. Original title match (unless excluded)
+            // For short 1-2 char ASCII queries (e.g. "ai"), avoid noisy mid-word substring hits like "captAIn" or "trAIn"
             if (!excludeOriginalTitle && !string.IsNullOrEmpty(entry.OriginalTitleCleaned))
             {
                 if (entry.OriginalTitleCleaned == q)
                     best = Math.Max(best, 90);
                 else if (entry.OriginalTitleCleaned.StartsWith(q, StringComparison.Ordinal))
                     best = Math.Max(best, 77);
-                else if (!qm.IsSingleAscii && entry.OriginalTitleCleaned.Contains(q, StringComparison.Ordinal))
+                else if ((qm.HasChinese || q.Length >= 3) && entry.OriginalTitleCleaned.Contains(q, StringComparison.Ordinal))
                     best = Math.Max(best, 60);
             }
 
-            // 6. Year & Genre/Tag match (primarily for multi-word queries like "蜘蛛侠 2021" or "周星驰 喜剧")
+            // 6. Year & Genre/Tag match (exact token match only — NEVER match short ASCII substrings inside English TMDB tags like "samurAI", "rAIn", "trAItor", "stAIrcase")
             if (allowYearAndExtra && best < 75)
             {
                 if (!string.IsNullOrEmpty(entry.ProductionYear) && entry.ProductionYear == q)
                     best = Math.Max(best, 85);
 
-                if (!string.IsNullOrEmpty(entry.ExtraKeywords) && q.Length >= 2 &&
-                    entry.ExtraKeywords.Contains(q, StringComparison.Ordinal))
-                    best = Math.Max(best, 74);
+                if (!string.IsNullOrEmpty(entry.ExtraKeywords) && (qm.HasChinese || q.Length >= 3 || !qm.IsPureAscii))
+                {
+                    if (HasExactExtraKeywordToken(entry.ExtraKeywords, q, qm.HasChinese))
+                        best = Math.Max(best, 74);
+                }
             }
 
             return best;
+        }
+
+        private static bool HasExactExtraKeywordToken(string extraKeywords, string q, bool allowChinesePrefix)
+        {
+            if (string.IsNullOrEmpty(extraKeywords) || string.IsNullOrEmpty(q)) return false;
+            var parts = extraKeywords.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < parts.Length; i++)
+            {
+                var tok = parts[i];
+                if (string.Equals(tok, q, StringComparison.Ordinal)) return true;
+                if (allowChinesePrefix && q.Length >= 2 && tok.StartsWith(q, StringComparison.Ordinal)) return true;
+            }
+            return false;
         }
 
         /// <summary>

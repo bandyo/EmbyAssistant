@@ -448,6 +448,30 @@ namespace EmbyAssistant.Tests
         }
 
         [Fact]
+        public void ChineseSearch_ShortAsciiQuery_DoesNotMatchEnglishTagsOrMidWordOriginalTitle()
+        {
+            var idx = new ChineseSearchIndex(null);
+            // Movies whose TMDB English tags contain "ai" (staircase/painter/traitor, failed/traitor, samurai/rain)
+            idx.IndexRaw(1, nameof(Movie), "迷魂记", "Vertigo", "1958", "悬疑 staircase painter traitor");
+            idx.IndexRaw(2, nameof(Movie), "落水狗", "Reservoir Dogs", "1992", "犯罪 failedrobbery traitor");
+            idx.IndexRaw(3, nameof(Movie), "罗生门", "Rashomon", "1950", "剧情 samurai rain");
+            idx.IndexRaw(4, nameof(Movie), "美国队长", "Captain America", "2011", "动作");
+            // Genuine "ai" matches
+            idx.IndexRaw(5, nameof(Movie), "人工智能", "A.I. Artificial Intelligence", "2001", "科幻");
+            idx.IndexRaw(6, nameof(Movie), "爱乐之城", "La La Land", "2016", "爱情 音乐");
+            idx.IndexRaw(7, nameof(Movie), "我爱你", "I Love You", "2023", "爱情");
+
+            var results = idx.Search("ai");
+            Assert.DoesNotContain(1L, results);
+            Assert.DoesNotContain(2L, results);
+            Assert.DoesNotContain(3L, results);
+            Assert.DoesNotContain(4L, results);
+            Assert.Contains(5L, results);
+            Assert.Contains(6L, results);
+            Assert.Contains(7L, results);
+        }
+
+        [Fact]
         public void ChineseSearch_DiskCache_Saves_And_FastLoads()
         {
             var tempDir = Path.Combine(Path.GetTempPath(), "ea_test_searchcache_" + Guid.NewGuid().ToString("N"));
