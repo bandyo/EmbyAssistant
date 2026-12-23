@@ -154,7 +154,7 @@ namespace EmbyAssistant
             DoubanApi = new DoubanApi(libraryManager, httpClient, providerManager, fileSystem);
             VideoThumbnailApi = new VideoThumbnailApi(libraryManager, fileSystem, imageExtractionManager, itemRepository, mediaMountManager, serverApplicationPaths, libraryMonitor, ffmpegManager);
             ChineseSearchIndex = new ChineseSearchIndex(libraryManager, Logger);
-            ShortcutMenuHelper.Initialize(configurationManager);
+            ShortcutMenuHelper.Initialize(configurationManager, serverApplicationPaths);
 
             // Initialize Harmony runtime patch suite
             PatchManager = new PatchManager();
