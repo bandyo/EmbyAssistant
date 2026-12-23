@@ -61,10 +61,18 @@ namespace EmbyAssistant.Mod
                                    _pooledConnMgrType != null;
         }
 
+        private sealed class SearchRankState
+        {
+            public Dictionary<long, int> RankMap;
+            public InternalItemsQuery Query;
+            public int? OriginalLimit;
+        }
+
         protected override void OnApply()
         {
             var connPostfix = typeof(EnhanceChineseSearchMod).GetMethod(nameof(ConnectionCreatedPostfix), BindingFlags.Static | BindingFlags.NonPublic);
             var queryPrefix = typeof(EnhanceChineseSearchMod).GetMethod(nameof(QueryPreprocessArgsPrefix), BindingFlags.Static | BindingFlags.NonPublic);
+            var queryPostfix = typeof(EnhanceChineseSearchMod).GetMethod(nameof(QueryResultRerankPostfix), BindingFlags.Static | BindingFlags.NonPublic);
 
             // 1) Optional native SQLite `simple` tokenizer injection on Emby 4.8/4.9/4.10 connection pools
             if (_baseSqliteRepoType != null)
@@ -82,18 +90,19 @@ namespace EmbyAssistant.Mod
                 m.GetParameters().Any(p => p.ParameterType == typeof(InternalItemsQuery));
 
             // 2) Hook ALL real Emby item query methods (GetItems is the primary search entry point in Emby 4.8/4.9/4.10!)
+            //    Prefix rewrites Chinese/Pinyin queries; Postfix re-ranks returned results strictly by relevance score!
             int hookedCount = 0;
             if (_sqliteItemRepoType != null)
             {
-                hookedCount += PatchMethodsByName(_sqliteItemRepoType, "GetItems", BindingFlags.Instance | BindingFlags.Public, prefix: queryPrefix, filter: HasInternalItemsQueryParam);
-                hookedCount += PatchMethodsByName(_sqliteItemRepoType, "GetItemList", BindingFlags.Instance | BindingFlags.Public, prefix: queryPrefix, filter: HasInternalItemsQueryParam);
-                hookedCount += PatchMethodsByName(_sqliteItemRepoType, "GetInternalItemIdsList", BindingFlags.Instance | BindingFlags.Public, prefix: queryPrefix, filter: HasInternalItemsQueryParam);
+                hookedCount += PatchMethodsByName(_sqliteItemRepoType, "GetItems", BindingFlags.Instance | BindingFlags.Public, prefix: queryPrefix, postfix: queryPostfix, filter: HasInternalItemsQueryParam);
+                hookedCount += PatchMethodsByName(_sqliteItemRepoType, "GetItemList", BindingFlags.Instance | BindingFlags.Public, prefix: queryPrefix, postfix: queryPostfix, filter: HasInternalItemsQueryParam);
+                hookedCount += PatchMethodsByName(_sqliteItemRepoType, "GetInternalItemIdsList", BindingFlags.Instance | BindingFlags.Public, prefix: queryPrefix, postfix: queryPostfix, filter: HasInternalItemsQueryParam);
             }
 
             if (_libraryManagerType != null)
             {
-                hookedCount += PatchMethodsByName(_libraryManagerType, "GetItemsResult", BindingFlags.Instance | BindingFlags.Public, prefix: queryPrefix, filter: HasInternalItemsQueryParam);
-                hookedCount += PatchMethodsByName(_libraryManagerType, "GetItemList", BindingFlags.Instance | BindingFlags.Public, prefix: queryPrefix, filter: HasInternalItemsQueryParam);
+                hookedCount += PatchMethodsByName(_libraryManagerType, "GetItemsResult", BindingFlags.Instance | BindingFlags.Public, prefix: queryPrefix, postfix: queryPostfix, filter: HasInternalItemsQueryParam);
+                hookedCount += PatchMethodsByName(_libraryManagerType, "GetItemList", BindingFlags.Instance | BindingFlags.Public, prefix: queryPrefix, postfix: queryPostfix, filter: HasInternalItemsQueryParam);
             }
 
             // 3) Block search recommendations in Emby.Api (4.9/4.10+) or MediaBrowser.Api (4.8)
@@ -106,10 +115,10 @@ namespace EmbyAssistant.Mod
                                  m.GetParameters()[0].ParameterType.Name.IndexOf("Search", StringComparison.OrdinalIgnoreCase) >= 0);
             }
 
-            // 4) Trigger background build of in-memory Pinyin/Chinese search index when enabled
+            // 4) Fast-load cached Pinyin/Chinese search index (<1s) and refresh in background
             if (Plugin.Instance?.GetPluginOptions()?.SearchOptions?.EnhanceChineseSearch == true)
             {
-                Plugin.ChineseSearchIndex?.TriggerBackgroundRebuild();
+                Plugin.ChineseSearchIndex?.InitializeFastAndRefreshInBackground();
             }
 
             Logger?.Info("[Mod:EnhanceChineseSearchMod] Hooked {0} search query method(s), Pool={1}, Mode={2}",
@@ -170,91 +179,170 @@ namespace EmbyAssistant.Mod
 
         /// <summary>
         /// Intercepts any InternalItemsQuery containing SearchTerm across GetItems / GetItemsResult / GetItemList.
-        /// Rewrites Pinyin initials, full Pinyin, special-symbol-stripped Chinese, mixed CHT/CHS, and external IDs
-        /// into native ItemIds / ProviderId filters so Emby 4.8/4.9/4.10 returns exact results natively.
+        /// Rewrites Pinyin initials, full Pinyin, hybrid CJK+Pinyin, fuzzy Pinyin, multi-word AND queries,
+        /// numeral variants, mixed CHT/CHS, and external IDs into native ItemIds / ProviderId filters,
+        /// while passing relevance rank metadata to the Postfix for exact relevance re-ranking.
         /// </summary>
-        private static void QueryPreprocessArgsPrefix(object[] __args)
+        private static void QueryPreprocessArgsPrefix(object[] __args, out SearchRankState __state)
         {
+            __state = null;
             if (ChineseSearchIndex.IsInternalIndexScan.Value || __args == null) return;
 
-            InternalItemsQuery query = null;
-            for (int i = 0; i < __args.Length; i++)
+            try
             {
-                if (__args[i] is InternalItemsQuery q)
+                InternalItemsQuery query = null;
+                for (int i = 0; i < __args.Length; i++)
                 {
-                    query = q;
-                    break;
+                    if (__args[i] is InternalItemsQuery q)
+                    {
+                        query = q;
+                        break;
+                    }
+                }
+
+                if (query == null || string.IsNullOrWhiteSpace(query.SearchTerm)) return;
+                var opts = Plugin.Instance?.GetPluginOptions()?.SearchOptions;
+                if (opts == null) return;
+
+                var term = query.SearchTerm.Trim();
+
+                // 1) External ID direct search (tt/nm/tmdb/tvdb/douban/bgm/bangumi)
+                if (TryParseExternalIdQuery(term, out var providerKey, out var providerValue))
+                {
+                    query.SearchTerm = null;
+                    query.AnyProviderIdEquals = new List<KeyValuePair<string, string>>
+                    {
+                        new KeyValuePair<string, string>(providerKey, providerValue)
+                    };
+                    return;
+                }
+
+                // 2) Search term conversion (e.g. Apple TV voice Traditional -> Simplified)
+                if (opts.SearchTermConversion != SearchTermConversionMode.None)
+                {
+                    term = LanguageUtility.NormalizeSearchTerm(term, opts.SearchTermConversion);
+                    query.SearchTerm = term;
+                }
+
+                // 3) Apply default SearchScope if client did not specify IncludeItemTypes
+                if (opts.EnhanceChineseSearch &&
+                    (query.IncludeItemTypes == null || query.IncludeItemTypes.Length == 0) &&
+                    !string.IsNullOrWhiteSpace(opts.SearchScope))
+                {
+                    query.IncludeItemTypes = opts.SearchScope
+                        .Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
+                        .Select(t => t.Trim())
+                        .ToArray();
+                }
+
+                // 4) In-memory Pinyin / Hybrid / Fuzzy / Multi-Word / Numeral / Mixed CHT-CHS search
+                if (opts.EnhanceChineseSearch && Plugin.ChineseSearchIndex != null)
+                {
+                    var matchedIds = Plugin.ChineseSearchIndex.Search(
+                        term,
+                        includeItemTypes: query.IncludeItemTypes,
+                        excludeItemTypes: query.ExcludeItemTypes,
+                        excludeOriginalTitle: opts.ExcludeOriginalTitleFromSearch,
+                        maxResults: 300,
+                        enableFuzzyPinyin: opts.EnableFuzzyPinyin);
+
+                    if (matchedIds.Length > 0)
+                    {
+                        if (query.ItemIds != null && query.ItemIds.Length > 0)
+                        {
+                            var existingSet = new HashSet<long>(query.ItemIds);
+                            var intersected = matchedIds.Where(id => existingSet.Contains(id)).ToArray();
+                            query.ItemIds = intersected.Length > 0 ? intersected : new[] { -1L };
+                        }
+                        else
+                        {
+                            query.ItemIds = matchedIds;
+                        }
+
+                        // Build relevance rank map for Postfix re-ranking
+                        var rankMap = new Dictionary<long, int>(matchedIds.Length);
+                        for (int i = 0; i < matchedIds.Length; i++)
+                        {
+                            if (!rankMap.ContainsKey(matchedIds[i])) rankMap[matchedIds[i]] = i;
+                        }
+
+                        // Expand page-1 Limit temporarily so SQLite's default SortName order doesn't truncate top-ranked hits
+                        int? origLimit = null;
+                        if (query.Limit.HasValue && query.Limit.Value > 0 &&
+                            (query.StartIndex ?? 0) == 0 &&
+                            matchedIds.Length > query.Limit.Value)
+                        {
+                            origLimit = query.Limit.Value;
+                            query.Limit = Math.Min(Math.Max(origLimit.Value * 5, 100), 300);
+                        }
+
+                        __state = new SearchRankState
+                        {
+                            RankMap = rankMap,
+                            Query = query,
+                            OriginalLimit = origLimit
+                        };
+
+                        // Clear SearchTerm so SQLite returns matched items with full Emby permissions
+                        query.SearchTerm = null;
+                        return;
+                    }
+                }
+
+                // 5) Fallback mixed CHT/CHS query rewrite if native simple tokenizer is active
+                if (opts.EnableMixedSimplifiedTraditional && LanguageUtility.IsChinese(term))
+                {
+                    query.SearchTerm = BuildMixedVariantQueryTerm(term, IsSimpleExtensionLoaded);
                 }
             }
-
-            if (query == null || string.IsNullOrWhiteSpace(query.SearchTerm)) return;
-            var opts = Plugin.Instance?.GetPluginOptions()?.SearchOptions;
-            if (opts == null) return;
-
-            var term = query.SearchTerm.Trim();
-
-            // 1) External ID direct search (tt/nm/tmdb/tvdb/douban/bgm/bangumi)
-            if (TryParseExternalIdQuery(term, out var providerKey, out var providerValue))
+            catch
             {
-                query.SearchTerm = null;
-                query.AnyProviderIdEquals = new List<KeyValuePair<string, string>>
+                __state = null;
+            }
+        }
+
+        private static void QueryResultRerankPostfix(SearchRankState __state, ref object __result)
+        {
+            if (__state?.RankMap == null || __result == null) return;
+
+            try
+            {
+                if (__state.OriginalLimit.HasValue && __state.Query != null)
                 {
-                    new KeyValuePair<string, string>(providerKey, providerValue)
-                };
-                return;
-            }
+                    __state.Query.Limit = __state.OriginalLimit.Value;
+                }
 
-            // 2) Search term conversion (e.g. Apple TV voice Traditional -> Simplified)
-            if (opts.SearchTermConversion != SearchTermConversionMode.None)
-            {
-                term = LanguageUtility.NormalizeSearchTerm(term, opts.SearchTermConversion);
-                query.SearchTerm = term;
-            }
+                var rankMap = __state.RankMap;
+                int GetRank(long id) => rankMap.TryGetValue(id, out var r) ? r : int.MaxValue;
 
-            // 3) Apply default SearchScope if client did not specify IncludeItemTypes
-            if (opts.EnhanceChineseSearch &&
-                (query.IncludeItemTypes == null || query.IncludeItemTypes.Length == 0) &&
-                !string.IsNullOrWhiteSpace(opts.SearchScope))
-            {
-                query.IncludeItemTypes = opts.SearchScope
-                    .Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
-                    .Select(t => t.Trim())
-                    .ToArray();
-            }
-
-            // 4) In-memory Pinyin initials / Full Pinyin / Mixed CHT-CHS / Special-Symbol search
-            if (opts.EnhanceChineseSearch && Plugin.ChineseSearchIndex != null)
-            {
-                var matchedIds = Plugin.ChineseSearchIndex.Search(
-                    term,
-                    includeItemTypes: query.IncludeItemTypes,
-                    excludeItemTypes: query.ExcludeItemTypes,
-                    excludeOriginalTitle: opts.ExcludeOriginalTitleFromSearch);
-
-                if (matchedIds.Length > 0)
+                if (__result is QueryResult<BaseItem> qr && qr.Items != null && qr.Items.Length > 1)
                 {
-                    if (query.ItemIds != null && query.ItemIds.Length > 0)
+                    var sorted = qr.Items.OrderBy(i => GetRank(i.InternalId)).ToArray();
+                    if (__state.OriginalLimit.HasValue && sorted.Length > __state.OriginalLimit.Value)
                     {
-                        var existingSet = new HashSet<long>(query.ItemIds);
-                        var intersected = matchedIds.Where(id => existingSet.Contains(id)).ToArray();
-                        query.ItemIds = intersected.Length > 0 ? intersected : new[] { -1L };
+                        qr.Items = sorted.Take(__state.OriginalLimit.Value).ToArray();
                     }
                     else
                     {
-                        query.ItemIds = matchedIds;
+                        qr.Items = sorted;
                     }
-
-                    // Clear SearchTerm so SQLite returns the exact Pinyin/Chinese-matched items with full Emby permissions & pagination
-                    query.SearchTerm = null;
-                    return;
+                }
+                else if (__result is BaseItem[] items && items.Length > 1)
+                {
+                    var sorted = items.OrderBy(i => GetRank(i.InternalId)).ToArray();
+                    __result = (__state.OriginalLimit.HasValue && sorted.Length > __state.OriginalLimit.Value)
+                        ? sorted.Take(__state.OriginalLimit.Value).ToArray()
+                        : sorted;
+                }
+                else if (__result is long[] ids && ids.Length > 1)
+                {
+                    var sorted = ids.OrderBy(GetRank).ToArray();
+                    __result = (__state.OriginalLimit.HasValue && sorted.Length > __state.OriginalLimit.Value)
+                        ? sorted.Take(__state.OriginalLimit.Value).ToArray()
+                        : sorted;
                 }
             }
-
-            // 5) Fallback mixed CHT/CHS query rewrite if native simple tokenizer is active
-            if (opts.EnableMixedSimplifiedTraditional && LanguageUtility.IsChinese(term))
-            {
-                query.SearchTerm = BuildMixedVariantQueryTerm(term, IsSimpleExtensionLoaded);
-            }
+            catch { }
         }
 
         private static bool BlockSearchSuggestionsPrefix(object request, ref object __result)

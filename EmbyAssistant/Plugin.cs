@@ -153,7 +153,7 @@ namespace EmbyAssistant
             LocalTmdbApi = new LocalTmdbApi();
             DoubanApi = new DoubanApi(libraryManager, httpClient, providerManager, fileSystem);
             VideoThumbnailApi = new VideoThumbnailApi(libraryManager, fileSystem, imageExtractionManager, itemRepository, mediaMountManager, serverApplicationPaths, libraryMonitor, ffmpegManager);
-            ChineseSearchIndex = new ChineseSearchIndex(libraryManager, Logger);
+            ChineseSearchIndex = new ChineseSearchIndex(libraryManager, Logger, applicationPaths?.CachePath);
             ShortcutMenuHelper.Initialize(configurationManager, serverApplicationPaths);
 
             // Initialize Harmony runtime patch suite
@@ -161,7 +161,7 @@ namespace EmbyAssistant
 
             if (opts.SearchOptions.EnhanceChineseSearch)
             {
-                ChineseSearchIndex.TriggerBackgroundRebuild();
+                ChineseSearchIndex.InitializeFastAndRefreshInBackground();
             }
 
             // Background self-test of custom static ffprobe/ffmpeg binaries
@@ -413,9 +413,9 @@ namespace EmbyAssistant
             NetworkProxyMod.RefreshProxyInstance();
             PatchManager.SyncWithOptions();
 
-            if (options.SearchOptions.EnhanceChineseSearch && ChineseSearchIndex != null && !ChineseSearchIndex.IsReady)
+            if (options.SearchOptions.EnhanceChineseSearch && ChineseSearchIndex != null)
             {
-                ChineseSearchIndex.TriggerBackgroundRebuild();
+                ChineseSearchIndex.TriggerBackgroundRebuild(force: !ChineseSearchIndex.IsReady);
             }
 
             _ = Task.Run(() => IsoMediaInfoApi.RefreshBinaryCapabilitiesAsync());

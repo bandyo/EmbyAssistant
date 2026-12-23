@@ -396,5 +396,81 @@ namespace EmbyAssistant.Tests
             var sortedLogs = ExperienceEnhanceMod.SortLogFilesNewestFirst(logs);
             Assert.Equal("new.txt", sortedLogs[0].Name);
         }
+
+        // --- 6. Upgraded Chinese Search (Cache, Relevance Ranking, Hybrid, Multi-Word, Numerals, Fuzzy Pinyin) ---
+        [Fact]
+        public void ChineseSearch_Hybrid_Numerals_FuzzyPinyin_MultiWord_And_Relevance_Work()
+        {
+            var idx = new ChineseSearchIndex(null);
+            idx.IndexRaw(1, nameof(Movie), "哈利·波特与魔法石", "Harry Potter", "2001", "奇幻 冒险");
+            idx.IndexRaw(2, nameof(Movie), "蜘蛛侠", "Spider-Man", "2002", "科幻 动作");
+            idx.IndexRaw(3, nameof(Movie), "蜘蛛侠3", "Spider-Man 3", "2007", "科幻 动作");
+            idx.IndexRaw(4, nameof(Movie), "蜘蛛侠：英雄无归", "Spider-Man: No Way Home", "2021", "科幻 动作");
+            idx.IndexRaw(5, nameof(Movie), "谍影重重五", "Jason Bourne", "2016", "动作 谍战");
+            idx.IndexRaw(6, "Person", "成龙", "Jackie Chan");
+            idx.IndexRaw(7, nameof(Movie), "警察故事", "Police Story", "1985", "动作 喜剧");
+            idx.IndexRaw(8, nameof(Movie), "三国演义", "Romance of the Three Kingdoms", "1994", "历史");
+            idx.IndexRaw(9, nameof(Movie), "我的老婆是大佬", "My Wife Is a Gangster", "2001", "喜剧");
+
+            // 1) Hybrid CJK + Pinyin
+            Assert.Contains(1L, idx.Search("哈利bt"));
+            Assert.Contains(1L, idx.Search("hl波特"));
+            Assert.Contains(2L, idx.Search("蜘蛛xia"));
+            Assert.Contains(2L, idx.Search("zhizhu侠"));
+            Assert.Contains(2L, idx.Search("蜘蛛xi"));
+
+            // 2) Chinese <-> Arabic numeral equivalence
+            Assert.Contains(3L, idx.Search("蜘蛛侠三"));
+            Assert.Contains(5L, idx.Search("谍影重重5"));
+
+            // 3) Fuzzy Pinyin (z/zh, c/ch, s/sh, n/l, in/ing, en/eng) + syllable boundary safety
+            Assert.Contains(2L, idx.Search("zizuxia", enableFuzzyPinyin: true));
+            Assert.Contains(6L, idx.Search("chenlong", enableFuzzyPinyin: true));
+            Assert.Contains(7L, idx.Search("jinca", enableFuzzyPinyin: true));
+            Assert.Contains(9L, idx.Search("naopo", enableFuzzyPinyin: true));
+            Assert.Contains(8L, idx.Search("sanguo", enableFuzzyPinyin: true));
+
+            // 4) Multi-word space AND search (title + year / genre / split initials)
+            var sp2021 = idx.Search("蜘蛛侠 2021");
+            Assert.Single(sp2021);
+            Assert.Equal(4L, sp2021[0]);
+
+            var zzxSciFi = idx.Search("zzx 科幻");
+            Assert.Contains(2L, zzxSciFi);
+            Assert.Contains(4L, zzxSciFi);
+            Assert.DoesNotContain(5L, zzxSciFi);
+
+            Assert.Contains(1L, idx.Search("hl bt"));
+
+            // 5) Relevance ranking: exact match ("蜘蛛侠") MUST rank ahead of longer titles ("蜘蛛侠3", "蜘蛛侠：英雄无归")
+            var ranked = idx.Search("zzx");
+            Assert.Equal(2L, ranked[0]);
+        }
+
+        [Fact]
+        public void ChineseSearch_DiskCache_Saves_And_FastLoads()
+        {
+            var tempDir = Path.Combine(Path.GetTempPath(), "ea_test_searchcache_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var idx1 = new ChineseSearchIndex(null, null, tempDir);
+                idx1.IndexRaw(101, nameof(Movie), "流浪地球2", "The Wandering Earth II", "2023", "科幻");
+                idx1.IndexRaw(102, nameof(Series), "庆余年", "Joy of Life", "2019", "古装");
+                // Mark built via reflection-free path or SaveCacheSync check: use EnsureBuiltSync? No libraryManager is null,
+                // so verify SaveCacheSync persists when entries exist!
+                idx1.SaveCacheSync();
+
+                var idx2 = new ChineseSearchIndex(null, null, tempDir);
+                Assert.True(idx2.TryLoadFromCache(expectedIncludeEpisodes: false));
+                Assert.Equal(2, idx2.IndexedCount);
+                Assert.Contains(101L, idx2.Search("lldq2"));
+                Assert.Contains(101L, idx2.Search("流浪地球二"));
+                Assert.Contains(102L, idx2.Search("qyn 2019"));
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
     }
 }
