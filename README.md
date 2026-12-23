@@ -1,14 +1,18 @@
 # Emby Assistant
 
-参照 [StrmAssistant](https://github.com/sjtuross/StrmAssistant) Pro 完整功能体系独立设计并实现的 **Emby Media Server 增强插件**，原生兼容 **Emby 4.8 / 4.9+**（已适配 Emby 4.9 数据库连接池与外挂音轨）。
+参照 [StrmAssistant](https://github.com/sjtuross/StrmAssistant) Pro 完整功能体系独立设计并实现的 **Emby Media Server 增强插件**，原生兼容 **Emby 4.8 / 4.9 / 4.10+**（已在 Emby 4.10.1.0 实测适配数据库连接池、新 `usersettings` 接口与外挂音轨）。
 
 ## 核心功能清单
 
-### 1. 中文搜索增强 (`Mod/EnhanceChineseSearchMod.cs`)
-- **自适应分词器**：自动检测 `fts_search9` 当前分词器（`simple` / `unicode61`），支持自定义 `simple` 分词器动态加载。
-- **完全适配 Emby 4.9 连接池**：在连接池每次获取/新建 SQLite 连接时自动注入分词器。
-- **搜索词转换**：支持繁转简 / 简转繁（特别适配 Apple TV 语音搜索场景）。
-- **优化中文分词与简繁混搜**：自动清除特殊符号干扰（如 `hlbt` 匹配“哈利·波特”，`bldpt` 匹配“布拉德·皮特”），支持简繁混搜与外部 ID 直搜（`tt...` / `nm...` / `tmdb=` / `tvdb=` / `douban=` / `bgm=` / `bangumi=`）。
+### 1. 中文搜索增强 (`Common/ChineseSearchIndex.cs`, `Mod/EnhanceChineseSearchMod.cs`)
+- **零侵入纯内存引擎 + 磁盘持久化缓存**：**不修改 `library.db` 表结构与官方分词器**，无需部署任何 `libsimple.so` / `simple.dll` 动态库，支持**随时直接删除 DLL 无痛卸载**（绝不会引发 `no such tokenizer: simple` 数据库错误）。默认按需索引（可开关是否索引电视剧单集与季），索引持久化到 `/config/cache/`，重启秒级加载并后台增量同步；同时兼容 Emby 4.9/4.10 `PooledDatabaseConnectionManager` 与可选外部 `simple` 分词器。
+- **拼音首字母 / 全拼 / 多音字 & 相关性重排**：内置影视/人名高频多音字支持，查询结果按 **精确匹配 > 首字母前缀 > 全拼前缀 > 拼汉混合 > 模糊拼音 > 包含匹配** 自动重排，避免精准结果被默认排序淹没。
+- **自然输入增强**：
+  - **拼汉混合搜索**：支持 `哈利bt`、`hl波特`、`蜘蛛xia`、`zhizhu侠`、`蜘蛛xi` 等混合输入。
+  - **空格多词 AND 搜索**：支持标题 + 年份 / 类型 / 标签组合查询（如 `蜘蛛侠 2021`、`zzx 科幻`、`hl bt`）。
+  - **中文数字 ↔ 阿拉伯数字互通**：如 `蜘蛛侠三` ↔ `蜘蛛侠3`、`谍影重重五` ↔ `谍影重重5`。
+  - **模糊拼音容错**（可配置开关，默认开启）：兼容平翘舌（`z/zh`、`c/ch`、`s/sh`）、鼻边音（`n/l`）及前后鼻音（`in/ing`、`en/eng`、`an/ang`），提升遥控器与语音搜索容错率。
+- **搜索词转换、特殊符号清理与外部 ID 直搜**：支持繁转简 / 简转繁（特别适配 Apple TV 语音搜索）、自动清除中间点/连字符等符号（如 `hlbt` 匹配“哈利·波特”）、简繁混搜以及外部 ID 直搜（`tt...` / `nm...` / `tmdb=` / `tvdb=` / `douban=` / `bgm=` / `bangumi=`）。
 - **屏蔽搜索推荐列表** & **默认搜索范围控制**。
 
 ### 2. 网络与代理 (`Mod/NetworkProxyMod.cs`)
@@ -56,9 +60,9 @@
   - 强制季集显示样式
   - 主屏幕媒体库项目数量角标
   - 服务器日志按从新到旧排序
-- **Web 快捷菜单增强** (`Web/Helper/ShortcutMenuHelper.cs`, `Web/Service/AssistantWebServices.cs`)：复制媒体库、删除版本、锁定/解锁元数据、清除片头标记、**删除个别重复/分裂演员**、**清除章节图与 BIF**、**清除媒体信息**。
+- **媒体管理快捷 API 与计划任务** (`Web/Service/AssistantWebServices.cs`, `ScheduledTask/`)：提供复制媒体库、删除版本、锁定/解锁元数据、清除片头标记、**删除个别重复/分裂演员**、**清除章节图与 BIF**、**清除媒体信息**等后端管理接口与计划任务（不劫持 Emby 原生 `modules/shortcuts.js`，确保 Emby 4.10+ Web 界面 100% 稳定）。
 
-## 编译与安装
+## 编译、安装与卸载
 
 ```powershell
 # 编译 Release 版本并通过 ILRepack 打包为单文件插件 DLL
@@ -68,8 +72,8 @@ dotnet build EmbyAssistant.sln --configuration Release
 dotnet test EmbyAssistant.Tests\EmbyAssistant.Tests.csproj --configuration Release
 ```
 
-打包产物位于：`EmbyAssistant\bin\Release\net6.0\dist\EmbyAssistant.dll`。
-将其复制到 Emby Server 的 `programdata/plugins/` 目录后重启 Emby 即可启用。
+- **安装**：从 [Releases](https://github.com/bandyo/EmbyAssistant/releases) 下载（或取本地打包产物 `EmbyAssistant\bin\Release\net6.0\dist\EmbyAssistant.dll`），复制到 Emby Server 的 `programdata/plugins/` 目录后重启 Emby 即可启用。
+- **无痛卸载**：由于中文搜索采用纯内存 + 独立缓存文件方案，**从未改动 Emby 的 `library.db` 结构或分词器**，卸载时可直接删除 `plugins/EmbyAssistant.dll`（可选清理 `plugins/configurations/EmbyAssistant.xml` 与 `cache/embyassistant_search_index_v2.json`）并重启 Emby，无任何数据库风险。
 
 ## 贡献 (Contribution)
 
