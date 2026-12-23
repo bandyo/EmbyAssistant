@@ -87,46 +87,50 @@ namespace EmbyAssistant.Mod
 
         private static void DtoAttachPostfix(object[] __args, object __result)
         {
-            var opts = Plugin.Instance?.GetPluginOptions()?.ExperienceEnhanceOptions;
-            if (opts == null) return;
-
-            var dto = __result as BaseItemDto ?? __args?.OfType<BaseItemDto>().FirstOrDefault();
-            var item = __args?.OfType<BaseItem>().FirstOrDefault();
-            if (dto == null || item == null) return;
-
-            // 1) Show total episode count instead of unplayed count on Series & Season
-            if (opts.ShowTotalEpisodeCount && (item is Series || item is Season))
+            try
             {
-                int totalEpisodes = GetTotalEpisodeCount(item);
-                if (totalEpisodes > 0)
+                var opts = Plugin.Instance?.GetPluginOptions()?.ExperienceEnhanceOptions;
+                if (opts == null) return;
+
+                var dto = __result as BaseItemDto ?? __args?.OfType<BaseItemDto>().FirstOrDefault();
+                var item = __args?.OfType<BaseItem>().FirstOrDefault();
+                if (dto == null || item == null) return;
+
+                // 1) Show total episode count instead of unplayed count on Series & Season
+                if (opts.ShowTotalEpisodeCount && (item is Series || item is Season))
                 {
-                    dto.UserData ??= new UserItemDataDto();
-                    dto.UserData.UnplayedItemCount = totalEpisodes;
+                    int totalEpisodes = GetTotalEpisodeCount(item);
+                    if (totalEpisodes > 0)
+                    {
+                        dto.UserData ??= new UserItemDataDto();
+                        dto.UserData.UnplayedItemCount = totalEpisodes;
+                    }
+                }
+
+                // 2) Show library item count badges on Home Screen (CollectionFolder)
+                if (opts.ShowLibraryItemCountBadges && item is CollectionFolder folder)
+                {
+                    var count = GetLibraryDisplayItemCount(folder);
+                    if (count > 0)
+                    {
+                        dto.ChildCount = count;
+                        dto.RecursiveItemCount = count;
+                        dto.UserData ??= new UserItemDataDto();
+                        dto.UserData.UnplayedItemCount = count;
+                    }
+                }
+
+                // 3) Auto-complete missing episode titles
+                if (opts.EnableAutoEpisodeTitle && item is Episode ep && ep.IndexNumber.HasValue)
+                {
+                    if (string.IsNullOrWhiteSpace(dto.Name) ||
+                        string.Equals(dto.Name, ep.FileNameWithoutExtension, StringComparison.OrdinalIgnoreCase))
+                    {
+                        dto.Name = $"第 {ep.IndexNumber.Value} 集";
+                    }
                 }
             }
-
-            // 2) Show library item count badges on Home Screen (CollectionFolder)
-            if (opts.ShowLibraryItemCountBadges && item is CollectionFolder folder)
-            {
-                var count = GetLibraryDisplayItemCount(folder);
-                if (count > 0)
-                {
-                    dto.ChildCount = count;
-                    dto.RecursiveItemCount = count;
-                    dto.UserData ??= new UserItemDataDto();
-                    dto.UserData.UnplayedItemCount = count;
-                }
-            }
-
-            // 3) Auto-complete missing episode titles
-            if (opts.EnableAutoEpisodeTitle && item is Episode ep && ep.IndexNumber.HasValue)
-            {
-                if (string.IsNullOrWhiteSpace(dto.Name) ||
-                    string.Equals(dto.Name, ep.FileNameWithoutExtension, StringComparison.OrdinalIgnoreCase))
-                {
-                    dto.Name = $"第 {ep.IndexNumber.Value} 集";
-                }
-            }
+            catch { }
         }
 
         private static int GetTotalEpisodeCount(BaseItem item)
@@ -182,91 +186,168 @@ namespace EmbyAssistant.Mod
 
         private static void TvShowsOrderPostfix(object __result)
         {
-            var opts = Plugin.Instance?.GetPluginOptions()?.ExperienceEnhanceOptions;
-            if (opts == null || !opts.ReverseSeasonEpisodeOrder || __result == null) return;
-
-            if (__result is QueryResult<BaseItemDto> qr && qr.Items != null && qr.Items.Length > 1)
+            try
             {
-                // Reverse Seasons and Episodes while keeping Specials (Season 0) at the end
-                bool allSeasonsOrEpisodes = qr.Items.All(i => i.Type == "Season" || i.Type == "Episode");
-                if (allSeasonsOrEpisodes)
+                var opts = Plugin.Instance?.GetPluginOptions()?.ExperienceEnhanceOptions;
+                if (opts == null || !opts.ReverseSeasonEpisodeOrder || __result == null) return;
+
+                if (__result is QueryResult<BaseItemDto> qr && qr.Items != null && qr.Items.Length > 1)
                 {
-                    qr.Items = qr.Items
-                        .OrderBy(i => (i.Type == "Season" && i.IndexNumber == 0) ? 1 : 0)
-                        .ThenByDescending(i => i.ParentIndexNumber ?? 0)
-                        .ThenByDescending(i => i.IndexNumber ?? 0)
-                        .ToArray();
+                    // Reverse Seasons and Episodes while keeping Specials (Season 0) at the end
+                    bool allSeasonsOrEpisodes = qr.Items.All(i => i.Type == "Season" || i.Type == "Episode");
+                    if (allSeasonsOrEpisodes)
+                    {
+                        qr.Items = qr.Items
+                            .OrderBy(i => (i.Type == "Season" && i.IndexNumber == 0) ? 1 : 0)
+                            .ThenByDescending(i => i.ParentIndexNumber ?? 0)
+                            .ThenByDescending(i => i.IndexNumber ?? 0)
+                            .ToArray();
+                    }
                 }
             }
+            catch { }
         }
 
         private static void IncludeSeasonCollectionsPostfix(InternalItemsQuery query, ref BaseItem[] __result)
         {
-            var opts = Plugin.Instance?.GetPluginOptions()?.ExperienceEnhanceOptions;
-            if (opts == null || !opts.IncludeSeasonCollectionsOnSeries || query == null) return;
-
-            // Detect Series detail page asking for BoxSets containing this Series
-            if (query.IncludeItemTypes != null && query.IncludeItemTypes.Contains(nameof(BoxSet)) &&
-                query.ListItemIds != null && query.ListItemIds.Length == 1)
+            try
             {
-                var lm = BaseItem.LibraryManager;
-                var target = lm?.GetItemById(query.ListItemIds[0]);
-                if (target is Series series)
-                {
-                    var seasonIds = lm.GetInternalItemIds(new InternalItemsQuery
-                    {
-                        ParentIds = new[] { series.InternalId },
-                        IncludeItemTypes = new[] { nameof(Season) }
-                    });
+                var opts = Plugin.Instance?.GetPluginOptions()?.ExperienceEnhanceOptions;
+                if (opts == null || !opts.IncludeSeasonCollectionsOnSeries || query == null) return;
 
-                    if (seasonIds.Length > 0)
+                // Detect Series detail page asking for BoxSets containing this Series
+                if (query.IncludeItemTypes != null && query.IncludeItemTypes.Contains(nameof(BoxSet)) &&
+                    query.ListItemIds != null && query.ListItemIds.Length == 1)
+                {
+                    var lm = BaseItem.LibraryManager;
+                    var target = lm?.GetItemById(query.ListItemIds[0]);
+                    if (target is Series series)
                     {
-                        var seasonCollections = lm.GetItemList(new InternalItemsQuery
+                        var seasonIds = lm.GetInternalItemIds(new InternalItemsQuery
                         {
-                            IncludeItemTypes = new[] { nameof(BoxSet) },
-                            ListItemIds = seasonIds
+                            ParentIds = new[] { series.InternalId },
+                            IncludeItemTypes = new[] { nameof(Season) }
                         });
 
-                        if (seasonCollections.Length > 0)
+                        if (seasonIds.Length > 0)
                         {
-                            __result = (__result ?? Array.Empty<BaseItem>())
-                                .Concat(seasonCollections)
-                                .GroupBy(b => b.InternalId)
-                                .Select(g => g.First())
-                                .ToArray();
+                            var seasonCollections = lm.GetItemList(new InternalItemsQuery
+                            {
+                                IncludeItemTypes = new[] { nameof(BoxSet) },
+                                ListItemIds = seasonIds
+                            });
+
+                            if (seasonCollections.Length > 0)
+                            {
+                                __result = (__result ?? Array.Empty<BaseItem>())
+                                    .Concat(seasonCollections)
+                                    .GroupBy(b => b.InternalId)
+                                    .Select(g => g.First())
+                                    .ToArray();
+                            }
                         }
                     }
                 }
             }
+            catch { }
         }
 
         private static void DisplayPreferencesPostfix(object __result)
         {
-            var opts = Plugin.Instance?.GetPluginOptions()?.ExperienceEnhanceOptions;
-            if (opts == null || opts.ForceSeasonEpisodeDisplayStyle == SeasonEpisodeStyleOption.None || __result == null) return;
-
-            if (__result is DisplayPreferences prefs)
+            try
             {
+                var opts = Plugin.Instance?.GetPluginOptions()?.ExperienceEnhanceOptions;
+                if (opts == null || opts.ForceSeasonEpisodeDisplayStyle == SeasonEpisodeStyleOption.None || __result == null) return;
+
                 var styleValue = opts.ForceSeasonEpisodeDisplayStyle.ToString().ToLowerInvariant();
-                prefs.CustomPrefs ??= new Dictionary<string, string>();
-                prefs.CustomPrefs["episodes-view"] = styleValue;
-                prefs.CustomPrefs["seasons-view"] = styleValue;
+
+                // Emby 4.10+ GetUserSettings returns IDictionary<string, string> directly
+                if (__result is IDictionary<string, string> directPrefs)
+                {
+                    directPrefs["episodes-view"] = styleValue;
+                    directPrefs["seasons-view"] = styleValue;
+                    return;
+                }
+
+                // Emby 4.8 / 4.9 DisplayPreferences exposes a CustomPrefs dictionary property
+                // Use reflection (no compile-time MediaBrowser.Model.Entities.DisplayPreferences reference)
+                // so Emby 4.10+ never throws System.TypeLoadException when JITing this postfix.
+                var customPrefsProp = __result.GetType().GetProperty("CustomPrefs", BindingFlags.Instance | BindingFlags.Public);
+                if (customPrefsProp != null)
+                {
+                    var customPrefs = customPrefsProp.GetValue(__result) as IDictionary<string, string>;
+                    if (customPrefs == null && customPrefsProp.CanWrite)
+                    {
+                        customPrefs = new Dictionary<string, string>();
+                        customPrefsProp.SetValue(__result, customPrefs);
+                    }
+
+                    if (customPrefs != null)
+                    {
+                        customPrefs["episodes-view"] = styleValue;
+                        customPrefs["seasons-view"] = styleValue;
+                    }
+                }
+            }
+            catch
+            {
+                // Never break /usersettings or /DisplayPreferences HTTP responses
             }
         }
 
         private static void SortLogsNewestFirstPostfix(ref object __result)
         {
-            var opts = Plugin.Instance?.GetPluginOptions()?.ExperienceEnhanceOptions;
-            if (opts == null || !opts.SortServerLogsNewestFirst || __result == null) return;
+            try
+            {
+                var opts = Plugin.Instance?.GetPluginOptions()?.ExperienceEnhanceOptions;
+                if (opts == null || !opts.SortServerLogsNewestFirst || __result == null) return;
 
-            if (__result is LogFile[] logArray)
-            {
-                __result = SortLogFilesNewestFirst(logArray);
+                if (__result is Array arr && arr.Length > 1)
+                {
+                    var elemType = arr.GetType().GetElementType();
+                    var modProp = elemType?.GetProperty("DateModified");
+                    var creProp = elemType?.GetProperty("DateCreated");
+                    if (modProp == null && creProp == null) return;
+
+                    var sorted = arr.Cast<object>()
+                        .OrderByDescending(x => ReadDateScore(x, modProp))
+                        .ThenByDescending(x => ReadDateScore(x, creProp))
+                        .ToArray();
+
+                    var typedArray = Array.CreateInstance(elemType, sorted.Length);
+                    for (int i = 0; i < sorted.Length; i++) typedArray.SetValue(sorted[i], i);
+                    __result = typedArray;
+                }
+                else if (__result is System.Collections.IList list && list.Count > 1)
+                {
+                    var elemType = list[0]?.GetType();
+                    var modProp = elemType?.GetProperty("DateModified");
+                    var creProp = elemType?.GetProperty("DateCreated");
+                    if (modProp == null && creProp == null) return;
+
+                    var sorted = list.Cast<object>()
+                        .OrderByDescending(x => ReadDateScore(x, modProp))
+                        .ThenByDescending(x => ReadDateScore(x, creProp))
+                        .ToList();
+
+                    list.Clear();
+                    foreach (var item in sorted) list.Add(item);
+                }
             }
-            else if (__result is List<LogFile> logList)
+            catch
             {
-                __result = SortLogFilesNewestFirst(logList).ToList();
+                // Never break /System/Logs HTTP responses
             }
+        }
+
+        private static long ReadDateScore(object obj, PropertyInfo prop)
+        {
+            if (obj == null || prop == null) return 0;
+            var val = prop.GetValue(obj);
+            if (val is DateTimeOffset dto) return dto.UtcTicks;
+            if (val is DateTime dt) return dt.ToUniversalTime().Ticks;
+            if (val is long l) return l;
+            return 0;
         }
 
         public static LogFile[] SortLogFilesNewestFirst(IEnumerable<LogFile> logs) =>
