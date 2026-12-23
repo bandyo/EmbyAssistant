@@ -70,3 +70,10 @@ dotnet test EmbyAssistant.Tests\EmbyAssistant.Tests.csproj --configuration Relea
 
 打包产物位于：`EmbyAssistant\bin\Release\net6.0\dist\EmbyAssistant.dll`。
 将其复制到 Emby Server 的 `programdata/plugins/` 目录后重启 Emby 即可启用。
+
+## 贡献 (Contribution)
+
+- **bandyo** — 项目发起、测试验证与发布维护
+- **Gemini Neon** — 插件架构设计、核心功能实现、Emby 4.10 适配与自动化测试
+- **致谢**：功能设计参照开源项目 [StrmAssistant](https://github.com/sjtuross/StrmAssistant) 及其 Wiki 文档。
+
