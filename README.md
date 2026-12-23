@@ -1,4 +1,4 @@
-# Emby Assistant Pro
+# Emby Assistant
 
 参照 [StrmAssistant](https://github.com/sjtuross/StrmAssistant) Pro 完整功能体系独立设计并实现的 **Emby Media Server 增强插件**，原生兼容 **Emby 4.8 / 4.9+**（已适配 Emby 4.9 数据库连接池与外挂音轨）。
 
