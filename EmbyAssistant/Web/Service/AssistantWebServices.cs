@@ -29,10 +29,17 @@ namespace EmbyAssistant.Web.Service
         public IRequest Request { get; set; }
 
         public object Get(GetEmbyAssistantJs request) =>
-            _resultFactory.GetResult(Request, (ReadOnlyMemory<byte>)ShortcutMenuHelper.EmbyAssistantJs.GetBuffer(), "application/x-javascript");
+            _resultFactory.GetResult(Request, (ReadOnlyMemory<byte>)ShortcutMenuHelper.EmbyAssistantJs.GetBuffer(), "text/javascript; charset=utf-8");
 
-        public object Get(GetShortcutMenu request) =>
-            _resultFactory.GetResult(ShortcutMenuHelper.ModifiedShortcutsString.AsSpan(), "application/x-javascript");
+        public object Get(GetShortcutMenu request)
+        {
+            var script = ShortcutMenuHelper.GetOrBuildShortcutsScript();
+            if (string.IsNullOrEmpty(script))
+            {
+                throw new MediaBrowser.Common.Extensions.ResourceNotFoundException("Native shortcuts.js not available");
+            }
+            return _resultFactory.GetResult(script.AsSpan(), "text/javascript; charset=utf-8");
+        }
     }
 
     public class ItemManagementService : BaseApiService
