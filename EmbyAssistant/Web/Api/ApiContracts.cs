@@ -90,13 +90,6 @@ namespace EmbyAssistant.Web.Api
     {
     }
 
-    [Route("/{Web}/modules/shortcuts.js", "GET", IsHidden = true)]
-    [Unauthenticated]
-    public class GetShortcutMenu
-    {
-        public string Web { get; set; }
-    }
-
     [Route("/{Web}/components/embyassistant/embyassistant.js", "GET", IsHidden = true)]
     [Unauthenticated]
     public class GetEmbyAssistantJs

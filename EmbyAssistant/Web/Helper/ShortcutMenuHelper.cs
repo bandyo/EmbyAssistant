@@ -23,7 +23,7 @@ namespace EmbyAssistant.Web.Helper
             try
             {
                 EmbyAssistantJs = GetResourceStream("embyassistant.js");
-                BuildShortcutMenuScript(serverApplicationPaths);
+                // Do NOT hijack /{Web}/modules/shortcuts.js so Emby 4.8/4.9/4.10+ always serves its native Web UI shell unmodified.
             }
             catch (Exception e)
             {
