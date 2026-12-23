@@ -78,6 +78,6 @@ dotnet test EmbyAssistant.Tests\EmbyAssistant.Tests.csproj --configuration Relea
 ## 贡献 (Contribution)
 
 - **bandyo** — 项目发起、测试验证与发布维护
-- **Gemini Neon** — 插件架构设计、核心功能实现、Emby 4.10 适配与自动化测试
+- **Gemini Neon (`gemini-code-assist[bot]`)** — 插件架构设计、核心功能实现、Emby 4.10 适配与自动化测试
 - **致谢**：功能设计参照开源项目 [StrmAssistant](https://github.com/sjtuross/StrmAssistant) 及其 Wiki 文档。
 
